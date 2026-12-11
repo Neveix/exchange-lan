@@ -112,7 +112,7 @@ type FileDescriptor struct {
 }
 
 func getEmptyFileDescriptorError() error {
-	return errors.New("Empty FileDescriptor")
+	return errors.New("empty FileDescriptor")
 }
 
 func (f FileDescriptor) GetFileName() (string, error) {
@@ -134,8 +134,15 @@ func (f FileDescriptor) GetFileData() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		defer src.Close()
-		return io.ReadAll(src)
+		data, err := io.ReadAll(src)
+		if err != nil {
+			return nil, err
+		}
+		err = src.Close()
+		if err != nil {
+			return nil, err
+		}
+		return data, nil
 
 	}
 	return nil, getEmptyFileDescriptorError()
