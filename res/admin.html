@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LAN exchange — Admin</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- ===== Сообщение для клиентов + раздаваемые файлы ===== -->
+  <div class="card">
+    <h1>Share</h1>
+
+    <form action="/admin/share" method="post" enctype="multipart/form-data">
+      <label for="admin-text">Message to clients</label>
+      <textarea id="admin-text" name="text" placeholder="Type a message shown to clients...">{{.Text}}</textarea>
+
+      <label for="admin-files">Files to share</label>
+      <input id="admin-files" type="file" name="files" multiple>
+
+      <button type="submit">Update share</button>
+    </form>
+
+    <label style="margin-top:20px;">Currently shared</label>
+    {{if .UUIDs}}
+      <ul class="files-list">
+        {{range $i, $uuid := .UUIDs}}
+          <li>
+            <a href="/file/{{$uuid | urlquery}}" download>{{index $.Names $i}}</a>
+          </li>
+        {{end}}
+      </ul>
+    {{else}}
+      <div class="empty">No files shared</div>
+    {{end}}
+  </div>
+
+  <!-- ===== Входящие файлы от клиентов ===== -->
+  <div class="card">
+    <h1>Inbox</h1>
+
+    {{if .IncomingCount}}
+      <div class="inbox-summary">
+        {{.IncomingCount}} file(s) received from clients
+      </div>
+    {{else}}
+      <div class="empty">No files received yet</div>
+    {{end}}
+
+    <button type="button" id="open-folder-btn" class="btn-secondary">
+      Open download folder
+    </button>
+  </div>
+
+  <script>
+    // Кнопка "открыть папку" — обращается к серверному эндпоинту.
+    // Сам сервер решает, как открыть папку (xdg-open / open / explorer).
+    document.getElementById('open-folder-btn').addEventListener('click', async () => {
+      try {
+        const res = await fetch('/admin/open-folder', { method: 'POST' });
+        if (!res.ok) {
+          const text = await res.text();
+          alert('Failed to open folder: ' + (text || res.status));
+        }
+      } catch (e) {
+        alert('Request failed: ' + e.message);
+      }
+    });
+  </script>
+</body>
+</html>

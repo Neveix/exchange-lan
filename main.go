@@ -3,20 +3,26 @@ package main
 import (
 	_ "embed"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"text/template"
 	"uuid"
+
+	"exchange-lan/src"
 )
 
 //go:embed res/index.html
 var indexHTML []byte
+
+//go:embed res/admin.html
+var adminHTML []byte
 
 func getExternalIP() (string, error) {
 	intfs, err := net.Interfaces()
@@ -48,55 +54,111 @@ func getExternalIP() (string, error) {
 	return "", errors.New("no 192.168.x.x address found")
 }
 
-type pageData struct {
+type indexHTMLpageData struct {
 	Text  string
 	UUIDs []string
 	Names []string
 }
 
-var tmpl = template.Must(template.New("index").Parse(string(indexHTML)))
+type adminHTMLpageData struct {
+	Text          string
+	UUIDs         []string
+	Names         []string
+	IncomingCount int
+}
 
-func runServer(text string, paths []string, port int) error {
-	var names []string
-	var UUIDS []string
-	filesMap := map[string]int{}
-	for i, path := range paths {
-		names = append(names, filepath.Base(path))
-		fileUUID := uuid.NewV4().String()
-		filesMap[fileUUID] = i
-		UUIDS = append(UUIDS, fileUUID)
+var (
+	clientPageTmpl = template.Must(template.New("index").Parse(string(indexHTML)))
+	adminPageTmpl  = template.Must(template.New("admin").Parse(string(adminHTML)))
+)
+
+func isLocalRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return false
 	}
 
-	http.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
-		data := pageData{
-			Text:  text,
-			UUIDs: UUIDS,
-			Names: names,
-		}
-		err := tmpl.Execute(w, data)
-		if err != nil {
-			panic(err)
-		}
-	})
+	reqHost, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		reqHost = r.Host
+	}
+	reqHost = strings.Trim(reqHost, "[]")
 
-	http.HandleFunc("/file/{uuid}", func(w http.ResponseWriter, r *http.Request) {
+	if reqHost == "localhost" || reqHost == "127.0.0.1" || reqHost == "::1" {
+		return true
+	}
+	return false
+}
+
+func returnCss(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Content-Type", "text/css; charset=utf-8")
+	content, err := os.ReadFile("res/style.css")
+	if err != nil {
+		panic(err)
+	}
+	_, err = w.Write(content)
+	if err != nil {
+		panic(err)
+	}
+}
+
+type FileDescriptor struct {
+	Path *string
+	FH   *multipart.FileHeader
+}
+
+func getEmptyFileDescriptorError() error {
+	return errors.New("Empty FileDescriptor")
+}
+
+func (f FileDescriptor) GetFileName() (string, error) {
+	if f.Path != nil {
+		return filepath.Base(*f.Path), nil
+	}
+	if f.FH != nil {
+		return f.FH.Filename, nil
+	}
+	return "", getEmptyFileDescriptorError()
+}
+
+func (f FileDescriptor) GetFileData() ([]byte, error) {
+	if f.Path != nil {
+		return os.ReadFile(*f.Path)
+	}
+	if f.FH != nil {
+		src, err := f.FH.Open()
+		if err != nil {
+			return nil, err
+		}
+		defer src.Close()
+		return io.ReadAll(src)
+
+	}
+	return nil, getEmptyFileDescriptorError()
+}
+
+func getFileByUUID(filesMap map[string]FileDescriptor) func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
 		uuid := r.PathValue("uuid")
-		fileIndex, ok := filesMap[uuid]
+		fd, ok := filesMap[uuid]
 		if ok {
-			name := names[fileIndex]
-			path := paths[fileIndex]
-			data, err := os.ReadFile(path)
+			filename, err := fd.GetFileName()
 			if err != nil {
-				_, err = w.Write([]byte("ReadFile error"))
-				if err != nil {
-					panic(err)
-				}
+				panic(err)
 			}
+			data, err := fd.GetFileData()
+			if err != nil {
+				panic(err)
+			}
+			w.Header().Add("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
 			_, err = w.Write(data)
 			if err != nil {
 				panic(err)
 			}
-			w.Header().Add("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", name))
 		} else {
 			w.WriteHeader(404)
 			_, err := w.Write([]byte("No such file found"))
@@ -104,36 +166,133 @@ func runServer(text string, paths []string, port int) error {
 				panic(err)
 			}
 		}
-		_ = fileIndex
-	})
+	}
+}
 
-	http.HandleFunc("/submit", func(w http.ResponseWriter, r *http.Request) {
-		err := r.ParseMultipartForm(32 << 20)
+func adminShare(text *string, filesMap map[string]FileDescriptor) func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !isLocalRequest(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		// 32 << 20 = 32 MB в память, остальное — во временные файлы на диске
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			http.Error(w, "bad form: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		*text = r.FormValue("text")
+
+		files := r.MultipartForm.File["files"]
+		for k := range filesMap {
+			delete(filesMap, k)
+		}
+
+		for _, fh := range files {
+			fileUUID := uuid.NewV4().String()
+			filesMap[fileUUID] = FileDescriptor{
+				FH: fh,
+			}
+		}
+		http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	}
+}
+
+func getAllKeys[K comparable, V any](mp map[K]V) []K {
+	r := make([]K, len(mp))
+	i := 0
+	for k := range mp {
+		r[i] = k
+		i += 1
+	}
+	return r
+}
+
+func getFileNames(filesMap map[string]FileDescriptor) []string {
+	names := make([]string, len(filesMap))
+	i := 0
+	for _, fd := range filesMap {
+		fn, err := fd.GetFileName()
 		if err != nil {
 			panic(err)
 		}
-		inputText := r.MultipartForm.Value["data"]
-		if len(inputText) > 0 && inputText[0] != "" {
-			fmt.Printf("Text received:\n%s", inputText[0])
+		names[i] = fn
+		i += 1
+	}
+	return names
+}
+
+func getAdminForm(text *string, incomingCount int, filesMap map[string]FileDescriptor) func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !isLocalRequest(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
 		}
-		for _, fh := range r.MultipartForm.File["files"] {
-			src, _ := fh.Open()
-			err := os.MkdirAll("out", 0o700)
-			if err != nil {
-				panic(err)
-			}
-			path := filepath.Join("out", filepath.Base(fh.Filename))
-			dst, err := os.Create(path)
-			if err != nil {
-				panic(err)
-			}
-			_, _ = io.Copy(dst, src)
-			_ = src.Close()
-			_ = dst.Close()
-			fmt.Printf("saved file as %s", path)
+		UUIDS := getAllKeys(filesMap)
+		names := getFileNames(filesMap)
+
+		data := adminHTMLpageData{
+			Text:          *text,
+			UUIDs:         UUIDS,
+			Names:         names,
+			IncomingCount: incomingCount,
 		}
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-	})
+		err := adminPageTmpl.Execute(w, data)
+		if err != nil {
+			panic(err)
+		}
+	}
+}
+
+func getUserForm(text *string, filesMap map[string]FileDescriptor) func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		UUIDS := getAllKeys(filesMap)
+		names := getFileNames(filesMap)
+
+		data := indexHTMLpageData{
+			Text:  *text,
+			UUIDs: UUIDS,
+			Names: names,
+		}
+		err := clientPageTmpl.Execute(w, data)
+		if err != nil {
+			panic(err)
+		}
+	}
+}
+
+func userSubmit(w http.ResponseWriter, r *http.Request) {
+	err := r.ParseMultipartForm(32 << 20)
+	if err != nil {
+		panic(err)
+	}
+	inputText := r.MultipartForm.Value["data"]
+	if len(inputText) > 0 && inputText[0] != "" {
+		fmt.Printf("Text received:\n%s", inputText[0])
+	}
+	for _, fh := range r.MultipartForm.File["files"] {
+		src, _ := fh.Open()
+		err := os.MkdirAll("out", 0o700)
+		if err != nil {
+			panic(err)
+		}
+		path := filepath.Join("out", filepath.Base(fh.Filename))
+		dst, err := os.Create(path)
+		if err != nil {
+			panic(err)
+		}
+		_, _ = io.Copy(dst, src)
+		_ = src.Close()
+		_ = dst.Close()
+		fmt.Printf("saved file as %s\n", path)
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func printServingInfo(port int) error {
 	localAddr := net.JoinHostPort("0.0.0.0", strconv.Itoa(port))
 	localURL := fmt.Sprintf("http://%s", localAddr)
 
@@ -147,36 +306,42 @@ func runServer(text string, paths []string, port int) error {
 	fmt.Println("Serving at ", string(localURL), "\t", string(externalURL))
 	err = http.ListenAndServe(localAddr, nil)
 	fmt.Println(err.Error())
-	return nil
+	return err
+}
+
+func runServer(shareText string, paths []string, port int) error {
+	text := &shareText
+	incomingCount := 0
+	filesMap := make(map[string]FileDescriptor, len(paths))
+	for _, path := range paths {
+		fileUUID := uuid.NewV4().String()
+		abspath, err := filepath.Abs(path)
+		if err != nil {
+			fmt.Printf("error in converting %s to absolute path: %s, skipping...\n", path, err)
+			continue
+		}
+		filesMap[fileUUID] = FileDescriptor{
+			Path: &abspath,
+		}
+
+	}
+
+	http.HandleFunc("/{$}", getUserForm(text, filesMap))
+	http.HandleFunc("/admin", getAdminForm(text, incomingCount, filesMap))
+	http.HandleFunc("/admin/share", adminShare(text, filesMap))
+	http.HandleFunc("/style.css", returnCss)
+	http.HandleFunc("/file/{uuid}", getFileByUUID(filesMap))
+	http.HandleFunc("/submit", userSubmit)
+
+	err := printServingInfo(port)
+
+	return err
 }
 
 func main() {
-	text := flag.String("text", "", "text to send to clients. Panics when used with --stdin")
-	stdinMode := flag.Bool("stdin", false, "text to send to clients. Panics when used with --text")
-	port := flag.Int("port", 8000, "port to listen on")
-	flag.Parse()
-	filenames := flag.Args()
-	if *text != "" && *stdinMode {
-		panic("cannot use --text and --stdin simultaneously")
-	}
-	if *stdinMode {
-		stdinText, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			panic(err)
-		}
-		*text = string(stdinText)
-	}
+	args := src.ArgparserParse()
 
-	var absFilenames []string
-	for _, filename := range filenames {
-		absFilename, err := filepath.Abs(filename)
-		if err != nil {
-			panic(err)
-		}
-		absFilenames = append(absFilenames, absFilename)
-	}
-	fmt.Println(absFilenames)
-	err := runServer(*text, absFilenames, *port)
+	err := runServer(*args.Text, args.Filenames, *args.Port)
 	if err != nil {
 		panic(err)
 	}
