@@ -9,10 +9,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"text/template"
+	"time"
 	"uuid"
 
 	"exchange-lan/src"
@@ -316,6 +319,19 @@ func printServingInfo(port int) error {
 	return err
 }
 
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "darwin":
+		cmd = exec.Command("open", url)
+	default: // linux, bsd
+		cmd = exec.Command("xdg-open", url)
+	}
+	_ = cmd.Start() // не ждём завершения
+}
+
 func runServer(shareText string, paths []string, port int) error {
 	text := &shareText
 	incomingCount := 0
@@ -347,6 +363,11 @@ func runServer(shareText string, paths []string, port int) error {
 
 func main() {
 	args := src.ArgparserParse()
+
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		openBrowser("http://127.0.0.1:8000/admin")
+	}()
 
 	err := runServer(*args.Text, args.Filenames, *args.Port)
 	if err != nil {
