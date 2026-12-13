@@ -61,8 +61,6 @@
   </div>
 
   <script>
-    // Кнопка "открыть папку" — обращается к серверному эндпоинту.
-    // Сам сервер решает, как открыть папку (xdg-open / open / explorer).
     document.getElementById('open-folder-btn').addEventListener('click', async () => {
       try {
         const res = await fetch('/admin/open-folder', { method: 'POST' });

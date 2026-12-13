@@ -241,7 +241,6 @@ func getAdminForm(text *string, filesMap map[string]FileDescriptor, textInbox *[
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		fmt.Printf("textInbox = %v\n", textInbox)
 		UUIDS := getAllKeys(filesMap)
 		names := getFileNames(filesMap)
 
@@ -275,6 +274,15 @@ func getUserForm(text *string, filesMap map[string]FileDescriptor) func(w http.R
 	}
 }
 
+func getDownloadFolder() (string, error) {
+	path := "out"
+	err := os.MkdirAll(path, 0o700)
+	if err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
 func getUserSubmit(textInbox *[]string) func(w http.ResponseWriter, r *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
 		err := r.ParseMultipartForm(32 << 20)
@@ -288,11 +296,11 @@ func getUserSubmit(textInbox *[]string) func(w http.ResponseWriter, r *http.Requ
 		}
 		for _, fh := range r.MultipartForm.File["files"] {
 			src, _ := fh.Open()
-			err := os.MkdirAll("out", 0o700)
+			downloadFolder, err := getDownloadFolder()
 			if err != nil {
 				panic(err)
 			}
-			path := filepath.Join("out", filepath.Base(fh.Filename))
+			path := filepath.Join(downloadFolder, filepath.Base(fh.Filename))
 			dst, err := os.Create(path)
 			if err != nil {
 				panic(err)
@@ -336,6 +344,43 @@ func openBrowser(url string) {
 	_ = cmd.Start() // не ждём завершения
 }
 
+func openFolder(relPath string) error {
+	if info, err := os.Stat(relPath); err != nil || !info.IsDir() {
+		return err
+	}
+
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("explorer", relPath)
+	case "darwin":
+		cmd = exec.Command("open", relPath)
+	default: // linux, bsd
+		cmd = exec.Command("xdg-open", relPath)
+	}
+	_ = cmd.Start() // не ждём завершения
+	return nil
+}
+
+func openDownloadFolderHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !isLocalRequest(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	downloadFolder, err := getDownloadFolder()
+	if err != nil {
+		panic(err)
+	}
+	err = openFolder(downloadFolder)
+	if err != nil {
+		panic(err)
+	}
+}
+
 func runServer(shareText string, paths []string, port int) error {
 	text := &shareText
 	filesMap := make(map[string]FileDescriptor, len(paths))
@@ -359,6 +404,7 @@ func runServer(shareText string, paths []string, port int) error {
 	http.HandleFunc("/style.css", returnCss)
 	http.HandleFunc("/file/{uuid}", getFileByUUID(filesMap))
 	http.HandleFunc("/submit", getUserSubmit(&textInbox))
+	http.HandleFunc("/admin/open-folder", openDownloadFolderHandler)
 
 	err := printServingInfo(port)
 
