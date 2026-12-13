@@ -27,6 +27,9 @@ var indexHTML []byte
 //go:embed res/admin.html
 var adminHTML []byte
 
+//go:embed res/style.css
+var styleCSS []byte
+
 func getExternalIP() (string, error) {
 	intfs, err := net.Interfaces()
 	if err != nil {
@@ -99,11 +102,8 @@ func isLocalRequest(r *http.Request) bool {
 
 func returnCss(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Content-Type", "text/css; charset=utf-8")
-	content, err := os.ReadFile("res/style.css")
-	if err != nil {
-		panic(err)
-	}
-	_, err = w.Write(content)
+	content := styleCSS
+	_, err := w.Write(content)
 	if err != nil {
 		panic(err)
 	}
