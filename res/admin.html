@@ -45,12 +45,14 @@
   <div class="card">
     <h1>Inbox</h1>
 
-    {{if .IncomingCount}}
-      <div class="inbox-summary">
-        {{.IncomingCount}} file(s) received from clients
-      </div>
+    {{if .TextInbox}}
+      <ul class="messages-list">
+        {{range $i, $text := .TextInbox}}
+        <li>{{$text}}</li>
+        {{end}}
+      </ul>
     {{else}}
-      <div class="empty">No files received yet</div>
+      <div class="empty">No text messages from clients yet</div>
     {{end}}
 
     <button type="button" id="open-folder-btn" class="btn-secondary">

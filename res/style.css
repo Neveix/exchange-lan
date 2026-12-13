@@ -106,6 +106,13 @@ textarea:focus {
   border-color: #4a90e2;
 }
 
+.messages-list {
+  list-style: none;
+  margin-bottom: 10px;
+}
+
+.messages-list li { margin-bottom: 8px; }
+
 .empty {
   color: #999;
   font-size: 0.875rem;

@@ -64,10 +64,10 @@ type indexHTMLpageData struct {
 }
 
 type adminHTMLpageData struct {
-	Text          string
-	UUIDs         []string
-	Names         []string
-	IncomingCount int
+	Text      string
+	UUIDs     []string
+	Names     []string
+	TextInbox []string
 }
 
 var (
@@ -235,20 +235,21 @@ func getFileNames(filesMap map[string]FileDescriptor) []string {
 	return names
 }
 
-func getAdminForm(text *string, incomingCount int, filesMap map[string]FileDescriptor) func(w http.ResponseWriter, r *http.Request) {
+func getAdminForm(text *string, filesMap map[string]FileDescriptor, textInbox *[]string) func(w http.ResponseWriter, r *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !isLocalRequest(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		fmt.Printf("textInbox = %v\n", textInbox)
 		UUIDS := getAllKeys(filesMap)
 		names := getFileNames(filesMap)
 
 		data := adminHTMLpageData{
-			Text:          *text,
-			UUIDs:         UUIDS,
-			Names:         names,
-			IncomingCount: incomingCount,
+			Text:      *text,
+			UUIDs:     UUIDS,
+			Names:     names,
+			TextInbox: *textInbox,
 		}
 		err := adminPageTmpl.Execute(w, data)
 		if err != nil {
@@ -274,32 +275,35 @@ func getUserForm(text *string, filesMap map[string]FileDescriptor) func(w http.R
 	}
 }
 
-func userSubmit(w http.ResponseWriter, r *http.Request) {
-	err := r.ParseMultipartForm(32 << 20)
-	if err != nil {
-		panic(err)
-	}
-	inputText := r.MultipartForm.Value["data"]
-	if len(inputText) > 0 && inputText[0] != "" {
-		fmt.Printf("Text received:\n%s", inputText[0])
-	}
-	for _, fh := range r.MultipartForm.File["files"] {
-		src, _ := fh.Open()
-		err := os.MkdirAll("out", 0o700)
+func getUserSubmit(textInbox *[]string) func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		err := r.ParseMultipartForm(32 << 20)
 		if err != nil {
 			panic(err)
 		}
-		path := filepath.Join("out", filepath.Base(fh.Filename))
-		dst, err := os.Create(path)
-		if err != nil {
-			panic(err)
+		inputText := r.MultipartForm.Value["data"]
+		if len(inputText) > 0 && inputText[0] != "" {
+			fmt.Printf("Text received:\n%s", inputText[0])
+			*textInbox = append(*textInbox, inputText[0])
 		}
-		_, _ = io.Copy(dst, src)
-		_ = src.Close()
-		_ = dst.Close()
-		fmt.Printf("saved file as %s\n", path)
+		for _, fh := range r.MultipartForm.File["files"] {
+			src, _ := fh.Open()
+			err := os.MkdirAll("out", 0o700)
+			if err != nil {
+				panic(err)
+			}
+			path := filepath.Join("out", filepath.Base(fh.Filename))
+			dst, err := os.Create(path)
+			if err != nil {
+				panic(err)
+			}
+			_, _ = io.Copy(dst, src)
+			_ = src.Close()
+			_ = dst.Close()
+			fmt.Printf("saved file as %s\n", path)
+		}
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func printServingInfo(port int) error {
@@ -334,8 +338,8 @@ func openBrowser(url string) {
 
 func runServer(shareText string, paths []string, port int) error {
 	text := &shareText
-	incomingCount := 0
 	filesMap := make(map[string]FileDescriptor, len(paths))
+	textInbox := make([]string, 0)
 	for _, path := range paths {
 		fileUUID := uuid.NewV4().String()
 		abspath, err := filepath.Abs(path)
@@ -350,11 +354,11 @@ func runServer(shareText string, paths []string, port int) error {
 	}
 
 	http.HandleFunc("/{$}", getUserForm(text, filesMap))
-	http.HandleFunc("/admin", getAdminForm(text, incomingCount, filesMap))
+	http.HandleFunc("/admin", getAdminForm(text, filesMap, &textInbox))
 	http.HandleFunc("/admin/share", adminShare(text, filesMap))
 	http.HandleFunc("/style.css", returnCss)
 	http.HandleFunc("/file/{uuid}", getFileByUUID(filesMap))
-	http.HandleFunc("/submit", userSubmit)
+	http.HandleFunc("/submit", getUserSubmit(&textInbox))
 
 	err := printServingInfo(port)
 
