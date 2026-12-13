@@ -11,6 +11,12 @@
   <div class="card">
     <h1>Share</h1>
 
+    <h4>
+        <div style="margin-bottom:20px;">
+          <a href="/">Clients' url</a>
+        </div> 
+    </h4>
+
     <form action="/admin/share" method="post" enctype="multipart/form-data">
       <label for="admin-text">Message to clients</label>
       <textarea id="admin-text" name="text" placeholder="Type a message shown to clients...">{{.Text}}</textarea>
